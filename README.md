@@ -36,12 +36,12 @@ For streaming or seeking, use `openMp4Audio(size, read, seekSeconds?)`. The asyn
 
 ## Build from source
 
-Install Rust, CMake, and a C compiler, then run:
+Install Node.js 24 (latest patch), pnpm 12.23.0, Rust, CMake, and a C compiler, then run:
 
 ```sh
-corepack yarn install
-corepack yarn build
-corepack yarn lint
+pnpm install --frozen-lockfile
+pnpm build
+pnpm lint
 ```
 
 The build produces a platform-specific `toddy-decoder.*.node` binding. On Windows, use a Visual Studio developer shell with Ninja on PATH. If MSVC fails to write a PDB, try a release build with a short ASCII target path:
@@ -49,7 +49,7 @@ The build produces a platform-specific `toddy-decoder.*.node` binding. On Window
 ```powershell
 $env:CMAKE_GENERATOR = 'Ninja'
 $target = Join-Path ([IO.Path]::GetTempPath()) 'symphonia-build'
-node .\node_modules\@napi-rs\cli\dist\cli.js build --platform --release --target-dir $target
+pnpm build --target-dir $target
 ```
 
 ## Release
@@ -58,7 +58,7 @@ Set the package version before regenerating the bindings:
 
 ```sh
 npm version <version> --no-git-tag-version --ignore-scripts
-corepack yarn build
+pnpm build
 ```
 
 Commit the version and generated bindings with just the version number as the commit message, for example `1.3.1`. CI builds the platform packages and publishes them after the commit is pushed to `main`. Publishing requires the repository's `NPM_TOKEN` secret.

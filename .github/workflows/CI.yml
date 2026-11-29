@@ -26,18 +26,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: 24
+          cache: pnpm
       - name: Install
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - name: Install dependencies
-        run: corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: Oxlint
-        run: corepack yarn lint
+        run: pnpm lint
       - name: Cargo fmt
         run: cargo fmt -- --check
       - name: Clippy
@@ -49,51 +51,53 @@ jobs:
         settings:
           - host: macos-latest
             target: x86_64-apple-darwin
-            build: corepack yarn build --target x86_64-apple-darwin
+            build: pnpm build --target x86_64-apple-darwin
           - host: windows-latest
-            build: corepack yarn build --target x86_64-pc-windows-msvc
+            build: pnpm build --target x86_64-pc-windows-msvc
             target: x86_64-pc-windows-msvc
           - host: windows-latest
-            build: corepack yarn build --target i686-pc-windows-msvc
+            build: pnpm build --target i686-pc-windows-msvc
             target: i686-pc-windows-msvc
           - host: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            build: corepack yarn build --target x86_64-unknown-linux-gnu --use-napi-cross
+            build: pnpm build --target x86_64-unknown-linux-gnu --use-napi-cross
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            build: corepack yarn build --target x86_64-unknown-linux-musl -x
+            build: pnpm build --target x86_64-unknown-linux-musl -x
           - host: macos-latest
             target: aarch64-apple-darwin
-            build: corepack yarn build --target aarch64-apple-darwin
+            build: pnpm build --target aarch64-apple-darwin
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
-            build: corepack yarn build --target aarch64-unknown-linux-gnu --use-napi-cross
+            build: pnpm build --target aarch64-unknown-linux-gnu --use-napi-cross
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
-            build: corepack yarn build --target armv7-unknown-linux-gnueabihf --use-napi-cross
+            build: pnpm build --target armv7-unknown-linux-gnueabihf --use-napi-cross
           - host: ubuntu-latest
             target: aarch64-linux-android
-            build: corepack yarn build --target aarch64-linux-android
+            build: pnpm build --target aarch64-linux-android
           - host: ubuntu-latest
             target: armv7-linux-androideabi
-            build: corepack yarn build --target armv7-linux-androideabi
+            build: pnpm build --target armv7-linux-androideabi
           - host: ubuntu-latest
             target: aarch64-unknown-linux-musl
-            build: corepack yarn build --target aarch64-unknown-linux-musl -x
+            build: pnpm build --target aarch64-unknown-linux-musl -x
           - host: windows-latest
             target: aarch64-pc-windows-msvc
-            build: corepack yarn build --target aarch64-pc-windows-msvc
+            build: pnpm build --target aarch64-pc-windows-msvc
           - host: ubuntu-latest
             target: wasm32-wasip1-threads
-            build: corepack yarn build --target wasm32-wasip1-threads
+            build: pnpm build --target wasm32-wasip1-threads
     name: stable - ${{ matrix.settings.target }} - node@22
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: 24
+          cache: pnpm
       - name: Install
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -121,12 +125,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-zigbuild
-      - name: Setup toolchain
-        run: ${{ matrix.settings.setup }}
-        if: ${{ matrix.settings.setup }}
-        shell: bash
       - name: Install dependencies
-        run: corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: Install wasi-sdk sysroot for bundled libopus
         if: ${{ matrix.settings.target == 'wasm32-wasip1-threads' }}
         run: |
@@ -166,7 +166,7 @@ jobs:
           shell: bash
           run: |
             sudo pkg install -y -f curl node libnghttp2 npm cmake
-            sudo npm install -g corepack --ignore-scripts
+            sudo npm install -g "$(node -p 'require("./package.json").packageManager')" --ignore-scripts
             curl https://sh.rustup.rs -sSf --output rustup.sh
             sh rustup.sh -y --profile minimal --default-toolchain stable
             source "$HOME/.cargo/env"
@@ -174,18 +174,17 @@ jobs:
             rustc --version
             echo "~~~~ node -v ~~~~"
             node -v
-            echo "~~~~ corepack yarn --version ~~~~"
-            corepack yarn --version
+            echo "~~~~ pnpm --version ~~~~"
+            pnpm --version
             pwd
             ls -lah
             whoami
             env
             freebsd-version
-            corepack yarn install
-            corepack yarn build
+            pnpm install --frozen-lockfile
+            pnpm build
             rm -rf node_modules
             rm -rf target
-            rm -rf .yarn/cache
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -218,13 +217,15 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
           architecture: ${{ matrix.settings.architecture }}
+          cache: pnpm
       - name: Install dependencies
-        run: corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -234,7 +235,7 @@ jobs:
         run: ls -R .
         shell: bash
       - name: Test bindings
-        run: corepack yarn test
+        run: pnpm test
   test-linux-binding:
     name: Test ${{ matrix.target }} - node@${{ matrix.node }}
     needs:
@@ -257,10 +258,12 @@ jobs:
     runs-on: ${{ contains(matrix.target, 'aarch64') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
+          cache: pnpm
       - name: Output docker params
         id: docker
         run: |
@@ -273,6 +276,7 @@ jobs:
               console.log('PLATFORM=linux/amd64')
             }
           " >> $GITHUB_OUTPUT
+          echo "PNPM_STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
           node -e "
             if ('${{ matrix.target }}'.endsWith('-musl')) {
               console.log('IMAGE=node:${{ matrix.node }}-alpine')
@@ -281,10 +285,7 @@ jobs:
             }
           " >> $GITHUB_OUTPUT
       - name: Install dependencies
-        run: |
-          corepack yarn config set --json supportedArchitectures.cpu '["current", "arm64", "x64", "arm"]'
-          corepack yarn config set --json supportedArchitectures.libc '["current", "musl", "gnu"]'
-          corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -305,8 +306,11 @@ jobs:
         with:
           image: ${{ steps.docker.outputs.IMAGE }}
           name: test-bindings-${{ matrix.target }}
-          options: '-v ${{ github.workspace }}:${{ github.workspace }} -w ${{ github.workspace }} --platform ${{ steps.docker.outputs.PLATFORM }}'
-          args: corepack yarn test
+          options: >-
+            -v ${{ steps.docker.outputs.PNPM_STORE_PATH }}:${{ steps.docker.outputs.PNPM_STORE_PATH }}
+            -v ${{ github.workspace }}:${{ github.workspace }}
+            -w ${{ github.workspace }} --platform ${{ steps.docker.outputs.PLATFORM }}
+          args: npm run test
   test-wasi:
     name: Test WASI target
     needs:
@@ -314,14 +318,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: 24
+          cache: pnpm
       - name: Install dependencies
-        run: |
-          corepack yarn config set supportedArchitectures.cpu "wasm32"
-          corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -331,7 +335,7 @@ jobs:
         run: ls -R .
         shell: bash
       - name: Test bindings
-        run: corepack yarn test
+        run: pnpm test
         env:
           # 'true' is required: the generated loader only treats 'true'/'error'
           # as forcing the WASI path; '1' means "native preferred" and leaves
@@ -351,20 +355,22 @@ jobs:
       - test-wasi
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
       - name: Setup node
         uses: actions/setup-node@v6
         with:
           node-version: 24
+          cache: pnpm
       - name: Install dependencies
-        run: corepack yarn install
+        run: pnpm install --frozen-lockfile
       - name: create npm dirs
-        run: corepack yarn napi create-npm-dirs
+        run: pnpm exec napi create-npm-dirs
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Move artifacts
-        run: corepack yarn artifacts
+        run: pnpm artifacts
       - name: List packages
         run: ls -R ./npm
         shell: bash
