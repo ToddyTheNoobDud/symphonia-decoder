@@ -465,6 +465,10 @@ impl SharedBuffer {
     state.committed = false;
   }
 
+  fn release(&self) {
+    *self.state.lock().unwrap() = BufferState::default();
+  }
+
   fn start_probe(&self) {
     let mut state = self.state.lock().unwrap();
     state.committed = false;
@@ -499,6 +503,25 @@ impl SharedBuffer {
 
   fn is_closed(&self) -> bool {
     self.state.lock().unwrap().eos
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn free_releases_compressed_input_capacity() {
+    let mut decoder = SymphoniaDecoder::new();
+    decoder.buffer.push(&[1, 2, 3]);
+    decoder.buffer.close();
+    assert!(decoder.buffer.state.lock().unwrap().data.capacity() > 0);
+
+    decoder.free();
+    assert_eq!(decoder.buffer.state.lock().unwrap().data.capacity(), 0);
+    assert!(!decoder.buffer.is_closed());
+    decoder.buffer.push(&[4, 5]);
+    assert_eq!(decoder.buffer.available_bytes(), 2);
   }
 }
 
@@ -1295,7 +1318,7 @@ impl SymphoniaDecoder {
 
   #[napi]
   pub fn free(&mut self) {
-    self.buffer.clear();
+    self.buffer.release();
     self.exhausted = false;
     self.format_reader = None;
     self.audio_decoder = None;
