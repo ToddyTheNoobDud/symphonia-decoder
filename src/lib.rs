@@ -140,7 +140,7 @@ struct Mp4AudioState {
   reader: Box<dyn FormatReader + 'static>,
   track_id: u32,
   seconds_per_tick: f64,
-  alac: Option<SymphoniaDecoder>,
+  alac: Option<DecoderState>,
 }
 
 #[napi]
@@ -214,7 +214,7 @@ pub async fn open_mp4_audio(
       .unwrap_or_default()
       .to_vec();
     let alac = if codec == "alac" {
-      let mut decoder = SymphoniaDecoder::new();
+      let mut decoder = DecoderState::new(SharedBuffer::new());
       decoder.configure_audio_decoder(track_id, parameters)?;
       Some(decoder)
     } else {
@@ -329,7 +329,7 @@ impl Mp4AudioReader {
         .ok_or_else(|| Error::from_reason("MP4 PCM extraction requires ALAC"))?;
       Ok(
         decoder
-          .decode_from_reader(state.reader.as_mut(), true)?
+          .decode_from_reader(state.reader.as_mut(), true, false)?
           .map(|result| result.samples),
       )
     })
@@ -432,7 +432,7 @@ struct BufferState {
   committed: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct SharedBuffer {
   state: Arc<Mutex<BufferState>>,
 }
@@ -931,11 +931,16 @@ fn get_codec_registry() -> &'static CodecRegistry {
 #[napi]
 pub struct SymphoniaDecoder {
   buffer: SharedBuffer,
+  state: Arc<Mutex<DecoderState>>,
+  is_probed: bool,
+}
+
+struct DecoderState {
+  buffer: SharedBuffer,
 
   format_reader: Option<Box<dyn FormatReader>>,
   audio_decoder: Option<Box<dyn AudioDecoder>>,
   track_id: Option<u32>,
-  is_probed: bool,
   exhausted: bool,
 
   target_rate: u32,
@@ -957,17 +962,14 @@ impl Default for SymphoniaDecoder {
   }
 }
 
-#[napi]
-impl SymphoniaDecoder {
-  #[napi(constructor)]
-  pub fn new() -> Self {
+impl DecoderState {
+  fn new(buffer: SharedBuffer) -> Self {
     let target_channels = 2usize;
     Self {
-      buffer: SharedBuffer::new(),
+      buffer,
       format_reader: None,
       audio_decoder: None,
       track_id: None,
-      is_probed: false,
       exhausted: false,
       target_rate: 48_000,
       target_channels,
@@ -982,6 +984,28 @@ impl SymphoniaDecoder {
       resample_chunk_size: RESAMPLE_CHUNK_SIZE,
       stream_decode_threshold: STREAM_DECODE_THRESHOLD,
       final_output_buffer: Vec::with_capacity(MAX_OUTPUT_FRAMES * target_channels * 2),
+    }
+  }
+}
+
+impl SymphoniaDecoder {
+  fn idle_state(&mut self) -> Result<&mut DecoderState> {
+    Arc::get_mut(&mut self.state)
+      .ok_or_else(|| Error::from_reason("Decode already in progress"))?
+      .get_mut()
+      .map_err(|_| Error::from_reason("Decoder state poisoned"))
+  }
+}
+
+#[napi]
+impl SymphoniaDecoder {
+  #[napi(constructor)]
+  pub fn new() -> Self {
+    let buffer = SharedBuffer::new();
+    Self {
+      state: Arc::new(Mutex::new(DecoderState::new(buffer.clone()))),
+      buffer,
+      is_probed: false,
     }
   }
 
@@ -1025,6 +1049,56 @@ impl SymphoniaDecoder {
     if self.is_probed {
       return Ok(true);
     }
+    self.is_probed = self
+      .idle_state()?
+      .initialize(codec_registry_hint, stream_decode_threshold)?;
+    Ok(self.is_probed)
+  }
+
+  #[napi]
+  pub fn decode(&mut self) -> Result<Option<DecodeResult>> {
+    self.idle_state()?.decode(false)
+  }
+
+  /// Decode a batch on the shared N-API worker pool. Await before decoding again.
+  #[napi(ts_return_type = "Promise<DecodeResult | null>")]
+  pub fn decode_async(&mut self, env: Env) -> Result<PromiseRaw<'_, Option<DecodeResult>>> {
+    self.idle_state()?;
+    /* INFO: Returning AsyncTask holds the JS receiver borrow, blocking push and closeInput. */
+    let work = env.spawn(DecodeTask {
+      state: self.state.clone(),
+    })?;
+    Ok(work.promise_object())
+  }
+}
+
+struct DecodeTask {
+  state: Arc<Mutex<DecoderState>>,
+}
+
+impl Task for DecodeTask {
+  type Output = Option<DecodeResult>;
+  type JsValue = Option<DecodeResult>;
+
+  fn compute(&mut self) -> Result<Self::Output> {
+    self
+      .state
+      .lock()
+      .map_err(|_| Error::from_reason("Decoder state poisoned"))?
+      .decode(true)
+  }
+
+  fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+    Ok(output)
+  }
+}
+
+impl DecoderState {
+  fn initialize(
+    &mut self,
+    codec_registry_hint: Option<String>,
+    stream_decode_threshold: Option<u32>,
+  ) -> Result<bool> {
     if let Some(threshold) = stream_decode_threshold {
       self.stream_decode_threshold = threshold as usize;
     }
@@ -1085,13 +1159,11 @@ impl SymphoniaDecoder {
     self.configure_audio_decoder(id, &audio_params)?;
     self.format_reader = Some(reader);
     self.buffer.commit_probe();
-    self.is_probed = true;
     Ok(true)
   }
 
-  #[napi]
-  pub fn decode(&mut self) -> Result<Option<DecodeResult>> {
-    if !self.is_probed || self.exhausted {
+  fn decode(&mut self, batch: bool) -> Result<Option<DecodeResult>> {
+    if self.format_reader.is_none() || self.exhausted {
       return Ok(None);
     }
 
@@ -1100,13 +1172,13 @@ impl SymphoniaDecoder {
       .take()
       .ok_or_else(|| Error::from_reason("Format reader gone"))?;
     let complete_reads = self.buffer.is_closed();
-    let result = self.decode_from_reader(reader.as_mut(), complete_reads);
+    let result = self.decode_from_reader(reader.as_mut(), complete_reads, batch);
     self.format_reader = Some(reader);
     result
   }
 }
 
-impl SymphoniaDecoder {
+impl DecoderState {
   fn configure_audio_decoder(
     &mut self,
     id: u32,
@@ -1153,6 +1225,7 @@ impl SymphoniaDecoder {
     &mut self,
     reader: &mut dyn FormatReader,
     complete_reads: bool,
+    batch: bool,
   ) -> Result<Option<DecodeResult>> {
     if self.exhausted {
       return Ok(None);
@@ -1215,7 +1288,12 @@ impl SymphoniaDecoder {
                   &mut self.final_output_buffer,
                   target_channels,
                 );
-                break; // one packet per call on the direct path
+                /* INFO: Vorbis priming packets can produce no PCM. Keep reading until data or EOF. */
+                if (!batch && !self.final_output_buffer.is_empty())
+                  || self.final_output_buffer.len() >= max_samples
+                {
+                  break;
+                }
               } else {
                 helpers::push_decoded_as_planar(
                   &decoded,
@@ -1298,12 +1376,35 @@ impl SymphoniaDecoder {
 impl SymphoniaDecoder {
   #[napi]
   pub fn flush(&mut self) -> Result<()> {
+    self.is_probed = false;
+    if let Ok(state) = self.idle_state() {
+      state.flush();
+    } else {
+      /* INFO: Detach the input too, so an outstanding read cannot consume the next stream. */
+      *self = Self::new();
+    }
+    Ok(())
+  }
+
+  #[napi]
+  pub fn free(&mut self) {
+    self.is_probed = false;
+    if let Ok(state) = self.idle_state() {
+      state.free();
+    } else {
+      self.buffer = SharedBuffer::default();
+      self.state = Arc::new(Mutex::new(DecoderState::new(self.buffer.clone())));
+    }
+  }
+}
+
+impl DecoderState {
+  fn flush(&mut self) {
     self.buffer.clear();
     self.exhausted = false;
     self.format_reader = None;
     self.audio_decoder = None;
     self.track_id = None;
-    self.is_probed = false;
     self.resampler = None;
     for ch in &mut self.input_accumulator {
       ch.clear();
@@ -1313,18 +1414,15 @@ impl SymphoniaDecoder {
     }
     self.resampler_out.clear();
     self.final_output_buffer.clear();
-    Ok(())
   }
 
-  #[napi]
-  pub fn free(&mut self) {
+  fn free(&mut self) {
     self.buffer.release();
     self.exhausted = false;
     self.format_reader = None;
     self.audio_decoder = None;
     self.resampler = None;
     self.track_id = None;
-    self.is_probed = false;
     self.input_accumulator = Vec::new();
     self.resampler_in = Vec::new();
     self.resampler_out = Vec::new();

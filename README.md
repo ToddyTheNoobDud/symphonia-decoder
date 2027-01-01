@@ -10,6 +10,14 @@ npm install @toddynnn/symphonia-decoder
 
 The npm package loads a prebuilt binding for your platform when one is available.
 
+## Decode streaming audio
+
+After `push()` and a successful `initialize()`, use `await decoder.decodeAsync()` to decode a batch on the shared N-API worker pool. It returns the same PCM format as `decode()` and can combine several packets. A batch targets 4,096 frames and can exceed that size to finish a packet.
+
+Only one decode may be pending per instance. Overlapping `decode()` or `decodeAsync()` calls throw synchronously. You can still call `push()` and `closeInput()`. A `null` result means the batch produced no PCM. Retry if more data or EOF arrived during the call. After `closeInput()`, drain until a call started with closed input returns `null`.
+
+`flush()` and `free()` detach outstanding work. Discard its result if the stream has been reset or cancelled.
+
 ## Extract AAC from an MP4 or M4A file
 
 Use `demuxMp4Aac()` when you already have the complete file in memory. It returns the AAC packets, their decode timestamps in seconds, and the track's AudioSpecificConfig.

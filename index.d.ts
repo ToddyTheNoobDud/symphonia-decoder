@@ -57,6 +57,8 @@ export declare class SymphoniaDecoder {
    */
   initialize(codecRegistryHint?: string | undefined | null, streamDecodeThreshold?: number | undefined | null): boolean
   decode(): DecodeResult | null
+  /** Decode a batch on the shared N-API worker pool. Await before decoding again. */
+  decodeAsync(): Promise<DecodeResult | null>
   flush(): void
   free(): void
 }
